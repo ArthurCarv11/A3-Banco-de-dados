@@ -552,16 +552,11 @@ SQL_RESUMO_EXCLUSAO = """
            (SELECT COUNT(*) FROM acidente_tracado WHERE id_acidente = %s) AS tracados
 """
 
-# Filhos ANTES do pai: as FKs são RESTRICT, então apagar o acidente primeiro
-# daria erro 1451. pessoa vem antes de veiculo porque pessoa referencia veiculo.
-SQL_EXCLUSAO = [
-    ("pessoa",           "DELETE FROM pessoa           WHERE id_acidente = %s"),
-    ("veiculo",          "DELETE FROM veiculo          WHERE id_acidente = %s"),
-    ("causa_acidente",   "DELETE FROM causa_acidente   WHERE id_acidente = %s"),
-    ("acidente_tipo",    "DELETE FROM acidente_tipo    WHERE id_acidente = %s"),
-    ("acidente_tracado", "DELETE FROM acidente_tracado WHERE id_acidente = %s"),
-    ("acidente",         "DELETE FROM acidente         WHERE id          = %s"),
-]
+# v2 (parte 4): a exclusão completa mora no banco, na procedure
+# sp_excluir_acidente (sql/08_rotinas.sql). Ela faz, numa transação, os DELETEs
+# filho → pai (pessoa, veiculo, causa_acidente, acidente_tipo, acidente_tracado,
+# acidente) e a trava de registros originais da PRF.
+SQL_CALL_EXCLUIR = "CALL sp_excluir_acidente(%s, %s)"
 
 
 def resumo_exclusao(id_acidente: int, log: list | None = None) -> dict:
@@ -570,25 +565,22 @@ def resumo_exclusao(id_acidente: int, log: list | None = None) -> dict:
     return {k: int(v) for k, v in df.iloc[0].items()}
 
 
-def excluir_acidente(id_acidente: int, log: list | None = None) -> dict:
-    """Apaga o acidente e os dependentes numa transação. Devolve quantas
-    linhas cada DELETE removeu. Qualquer erro → ROLLBACK (nada é apagado)."""
-    removidas = {}
+def excluir_acidente(id_acidente: int, log: list | None = None,
+                     permitir_prf: bool = False) -> dict:
+    """Chama a procedure sp_excluir_acidente e devolve quantas linhas cada
+    tabela perdeu. A transação, o ROLLBACK em caso de erro e a trava da PRF
+    estão DENTRO da procedure; por isso aqui NÃO se abre outra transação
+    (o START TRANSACTION da procedure faria COMMIT implícito dela)."""
     with conexao() as cn:
         cur = cn.cursor()
         try:
-            cn.start_transaction()
-            _registrar(log, "START TRANSACTION")
-            for tabela, sql in SQL_EXCLUSAO:
-                cur.execute(sql, (id_acidente,))
-                _registrar(log, sql, (id_acidente,))
-                removidas[tabela] = cur.rowcount
-            cn.commit()
-            _registrar(log, "COMMIT")
-        except mysql.connector.Error:
-            cn.rollback()
-            _registrar(log, "ROLLBACK")
-            raise
+            params = (int(id_acidente), bool(permitir_prf))
+            _registrar(log, SQL_CALL_EXCLUIR, params)
+            cur.callproc("sp_excluir_acidente", params)
+            removidas = {}
+            for resultado in cur.stored_results():          # o SELECT final da procedure
+                colunas = [c[0] for c in resultado.description]
+                removidas = dict(zip(colunas, (int(v) for v in resultado.fetchone())))
         finally:
             cur.close()
     return removidas

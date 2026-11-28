@@ -15,8 +15,8 @@ import db
 from componentes import erro_mysql, mostrar_sql
 
 st.title("Exclusão de acidente")
-st.caption("Time Índice — USUPORT · exclusão física em transação: filhos antes do pai "
-           "(as FKs são RESTRICT).")
+st.caption("Time Índice — USUPORT · exclusão física pela procedure sp_excluir_acidente: "
+           "transação no banco, filhos antes do pai (as FKs são RESTRICT).")
 
 log: list = []
 
@@ -60,7 +60,9 @@ if id_alvo:
                      icon=":material/delete_forever:"):
             log_transacao: list = []               # só a transação + a releitura
             try:
-                removidas = db.excluir_acidente(int(id_alvo), log_transacao)
+                # v2: CALL sp_excluir_acidente — a transação e a trava da PRF estão no banco
+                removidas = db.excluir_acidente(int(id_alvo), log_transacao,
+                                                permitir_prf=original_prf and liberado)
                 # Prova de persistência: relê o banco depois do COMMIT.
                 depois = db.resumo_exclusao(int(id_alvo), log_transacao)
                 st.session_state.ultima_exclusao = (int(id_alvo), removidas, log_transacao)

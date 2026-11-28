@@ -1,7 +1,16 @@
 # Time Índice — Grupo 4 — Cenário USUPORT
 
 **UNIFACS — Campus CTN, Salvador** · UC Projeto Integrador de Banco de Dados — Avaliação A3
+Professores: Sergio Spinola e Alexandre Anunciação
 
+| Integrante | RA |
+|---|---|
+| Filipe Albuquerque Oliveira | 12725146899 |
+| Guilherme Cabral Teixeira | 12725188306 |
+| Arthur Cordeiro de Carvalho Cruz | 12725113247 |
+| Miguel Lima Quadros Gomes | 1272514349 |
+| Alisson Sousa Santos | 12725158318 |
+| Cláudio Roberto Cruz Santiago Santos | 12725151039 |
 
 **Sistema de gestão e análise de sinistros em rodovias federais.** A planilha da PRF de 2024 (603.215 linhas redundantes) vira um banco MySQL 8 normalizado até a 3FN, com **13 tabelas** e **5 views**. O banco roda numa VM do VirtualBox, é inspecionado pelo DBeaver e é manipulado por um app CRUD em Python + Streamlit com SQL puro e parametrizado.
 
@@ -73,8 +82,9 @@ O dicionário de dados completo (campos, tipos, restrições e finalidade de cad
 │   ├── 03_carga.sql             ← INSERT…SELECT da staging para as 13 tabelas + regras de limpeza R0–R12
 │   ├── 04_validacao.sql         ← esperado × obtido (contagens, limpeza, regras de negócio) — 0 divergências
 │   ├── 05_dml_exemplos.sql      ← INSERT fictício completo, UPDATEs, DELETE controlado em transação
-│   ├── 06_dql_consultas.sql     ← 18 consultas gerenciais (JOINs, GROUP BY, COUNT, AVG, filtro temporal)
-│   └── 07_views.sql             ← vw_acidente_detalhe, vw_acidente_totais, vw_pessoa_detalhe…
+│   ├── 06_dql_consultas.sql     ← 20 consultas gerenciais (JOINs, GROUP BY, COUNT, AVG, filtro temporal)
+│   ├── 07_views.sql             ← vw_acidente_detalhe, vw_acidente_totais, vw_pessoa_detalhe…
+│   └── 08_rotinas.sql           ← procedure sp_excluir_acidente (v2) — rodar como root
 ├── app/                         ← aplicação Streamlit (CRUD + painel)
 │   ├── app.py                   ← entrada e navegação
 │   ├── db.py                    ← TODO o SQL da aplicação (camada de acesso ao banco)

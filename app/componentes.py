@@ -18,6 +18,8 @@ MENSAGENS_ERRO = {
     1451: "Não é possível apagar: ainda há registros dependentes (FK RESTRICT).",
     1062: "Valor duplicado em uma chave única (PK/UNIQUE).",
     1048: "Campo obrigatório (NOT NULL) ficou vazio.",
+    1644: "Uma regra de negócio do próprio banco recusou a operação (SIGNAL em procedure/trigger).",
+    1370: "O usuário do app não tem permissão EXECUTE para chamar a procedure (veja docs/infra_vm.md).",
 }
 
 
