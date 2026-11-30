@@ -414,7 +414,10 @@ def resumo_causas(data_ini: date, data_fim: date, log: list | None = None) -> pd
 # 4. CREATE — cadastro de um acidente completo numa transação
 # =============================================================================
 def classificacao_calculada(pessoas: list[dict]) -> str:
-    """Regra RN08: a classificação segue o estado físico mais grave."""
+    """Regra RN08: a classificação segue o estado físico mais grave.
+    Usada para mostrar a classificação na tela antes de gravar. Desde a v2
+    (parte 5) o BANCO também garante a regra: as triggers trg_pessoa_* chamam
+    sp_recalcular_classificacao a cada INSERT/UPDATE/DELETE em pessoa."""
     estados = {p["estado_fisico"] for p in pessoas}
     if "Óbito" in estados:
         return "Com Vítimas Fatais"

@@ -183,7 +183,8 @@ dados = {"data": data_ac, "horario": hora_ac, "br": br or None, "km": km if br e
          "id_superintendencia": id_sup if not (id_uop or id_del) else None}
 
 st.subheader("4. Conferência")
-st.info(f"Classificação calculada pelas pessoas (RN08): **{db.classificacao_calculada(pessoas)}** · "
+st.info(f"Classificação calculada pelas pessoas (RN08, garantida também pela trigger do banco): "
+        f"**{db.classificacao_calculada(pessoas)}** · "
         f"{len(causas_sel)} causa(s), {len(lista_tipos)} tipo(s), {len(tracados_sel)} traçado(s), "
         f"{len(veiculos)} veículo(s), {len(pessoas)} pessoa(s).", icon=":material/fact_check:")
 

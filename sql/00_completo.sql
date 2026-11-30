@@ -1894,8 +1894,9 @@ SELECT COUNT(*)                                AS acidentes_conferidos,
 --  Time Índice — Grupo 4 | Cenário: USUPORT
 --  Arquivo: 08_rotinas.sql — rotinas armazenadas no banco (versão 2)
 -- -----------------------------------------------------------------------------
---  1. sp_excluir_acidente  (parte 4) — exclusão completa de um acidente
---  2. triggers de pessoa   (parte 5) — reclassificação automática do acidente
+--  1. sp_excluir_acidente          (parte 4) — exclusão completa de um acidente
+--  2. sp_recalcular_classificacao
+--     + trg_pessoa_ai/au/ad        (parte 5) — reclassificação automática do acidente
 --
 --  COMO EXECUTAR: sempre pelo cliente "mysql" e como root, a partir da raiz:
 --     sudo mysql --default-character-set=utf8mb4 < sql/08_rotinas.sql   (VM)
@@ -2021,3 +2022,95 @@ SELECT 'depois do CALL' AS momento, @id_demo AS id_acidente,
 -- 1.3 Acidente que não existe
 --     → ERROR 1644 (45000): Acidente inexistente.
 -- CALL sp_excluir_acidente(9999999, FALSE);
+
+-- =============================================================================
+-- 2. Reclassificação automática do acidente (versão 2, parte 5)
+-- -----------------------------------------------------------------------------
+--  Regra RN08: a classificação do acidente acompanha o estado físico mais
+--  grave das pessoas (óbito → "Com Vítimas Fatais"; ferido → "Com Vítimas
+--  Feridas"; senão → "Sem Vítimas"). Antes só o app calculava; agora o BANCO
+--  garante, venha a mudança do app, do DBeaver ou de um script.
+--
+--  Decisões técnicas:
+--    * A regra está escrita UMA vez, na procedure sp_recalcular_classificacao;
+--      as três triggers só a chamam.
+--    * O cálculo lê só o índice de cobertura idx_pessoa_acidente_estado
+--      (parte 3): custa uma leitura de índice por acidente.
+--    * A trigger de UPDATE só trabalha se o estado físico ou o acidente da
+--      pessoa mudou (corrigir a idade não recalcula nada).
+--    * O UPDATE só grava se a classificação realmente mudou.
+--    * Triggers ficam em PESSOA e alteram ACIDENTE; não existe trigger em
+--      acidente. Assim não há o erro 1442 ("tabela já usada pelo comando que
+--      disparou a trigger"). Cuidado: um "INSERT INTO pessoa ... SELECT ...
+--      FROM acidente" daria 1442; use VALUES (como o app e os scripts usam).
+--    * Criar trigger com o log binário ligado (padrão do MySQL 8) exige
+--      SUPER: rode este arquivo como root.
+-- =============================================================================
+DROP TRIGGER IF EXISTS trg_pessoa_ai;
+DROP TRIGGER IF EXISTS trg_pessoa_au;
+DROP TRIGGER IF EXISTS trg_pessoa_ad;
+DROP PROCEDURE IF EXISTS sp_recalcular_classificacao;
+
+DELIMITER $$
+CREATE PROCEDURE sp_recalcular_classificacao(IN p_id_acidente INT UNSIGNED)
+    MODIFIES SQL DATA
+    SQL SECURITY INVOKER
+    COMMENT 'RN08: recalcula acidente.classificacao a partir do estado físico das pessoas'
+BEGIN
+    DECLARE v_nova VARCHAR(20);
+
+    SELECT CASE WHEN SUM(estado_fisico = 'Óbito') > 0                            THEN 'Com Vítimas Fatais'
+                WHEN SUM(estado_fisico IN ('Lesões Leves', 'Lesões Graves')) > 0 THEN 'Com Vítimas Feridas'
+                ELSE 'Sem Vítimas' END
+      INTO v_nova
+      FROM pessoa
+     WHERE id_acidente = p_id_acidente;
+
+    -- <=> é a igualdade que trata NULL: só grava se mudou de verdade.
+    UPDATE acidente
+       SET classificacao = v_nova
+     WHERE id = p_id_acidente
+       AND NOT (classificacao <=> v_nova);
+END$$
+
+CREATE TRIGGER trg_pessoa_ai AFTER INSERT ON pessoa
+FOR EACH ROW
+BEGIN
+    CALL sp_recalcular_classificacao(NEW.id_acidente);
+END$$
+
+CREATE TRIGGER trg_pessoa_au AFTER UPDATE ON pessoa
+FOR EACH ROW
+BEGIN
+    -- só o que afeta a classificação: estado físico ou troca de acidente
+    IF NOT (NEW.estado_fisico <=> OLD.estado_fisico) OR NEW.id_acidente <> OLD.id_acidente THEN
+        CALL sp_recalcular_classificacao(NEW.id_acidente);
+    END IF;
+    IF NEW.id_acidente <> OLD.id_acidente THEN
+        CALL sp_recalcular_classificacao(OLD.id_acidente);   -- o acidente de onde a pessoa saiu
+    END IF;
+END$$
+
+CREATE TRIGGER trg_pessoa_ad AFTER DELETE ON pessoa
+FOR EACH ROW
+BEGIN
+    CALL sp_recalcular_classificacao(OLD.id_acidente);
+END$$
+DELIMITER ;
+
+-- -----------------------------------------------------------------------------
+-- 2.1 Demonstração (dentro de uma transação desfeita no fim — nada muda):
+--     o acidente 571774 tem uma única pessoa, ilesa → "Sem Vítimas".
+--     Se essa pessoa passar a "Óbito", a trigger reclassifica sozinha.
+-- -----------------------------------------------------------------------------
+START TRANSACTION;
+SELECT 'antes' AS momento, classificacao FROM acidente WHERE id = 571774;
+UPDATE pessoa SET estado_fisico = 'Óbito' WHERE pesid = 1268985;
+SELECT 'depois do UPDATE em pessoa' AS momento, classificacao FROM acidente WHERE id = 571774;
+ROLLBACK;
+SELECT 'depois do ROLLBACK' AS momento, classificacao FROM acidente WHERE id = 571774;
+
+-- 2.2 Conferência: as triggers não mexem no passado. A carga já era coerente
+--     (C-RN08 em 04_validacao.sql) e continua: 0 divergências.
+SELECT SUM(registrada <> calculada) AS classificacoes_divergentes
+  FROM vw_classificacao_conferencia;

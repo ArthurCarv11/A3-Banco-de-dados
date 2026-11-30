@@ -84,7 +84,7 @@ O dicionário de dados completo (campos, tipos, restrições e finalidade de cad
 │   ├── 05_dml_exemplos.sql      ← INSERT fictício completo, UPDATEs, DELETE controlado em transação
 │   ├── 06_dql_consultas.sql     ← 20 consultas gerenciais (JOINs, GROUP BY, COUNT, AVG, filtro temporal)
 │   ├── 07_views.sql             ← vw_acidente_detalhe, vw_acidente_totais, vw_pessoa_detalhe…
-│   └── 08_rotinas.sql           ← procedure sp_excluir_acidente (v2) — rodar como root
+│   └── 08_rotinas.sql           ← procedures + triggers de reclassificação (v2) — rodar como root
 ├── app/                         ← aplicação Streamlit (CRUD + painel)
 │   ├── app.py                   ← entrada e navegação
 │   ├── db.py                    ← TODO o SQL da aplicação (camada de acesso ao banco)
