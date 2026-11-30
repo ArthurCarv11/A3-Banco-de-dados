@@ -213,10 +213,12 @@ def faixa_de_datas(log: list | None = None) -> tuple[date, date]:
 # =============================================================================
 # 3. READ — consulta de acidentes, pessoas, veículos e causas
 # =============================================================================
-def buscar_acidentes(f: dict, limite: int = 300, log: list | None = None) -> pd.DataFrame:
+def buscar_acidentes(f: dict, limite: int | None = None, log: list | None = None) -> pd.DataFrame:
     """Filtra acidentes em DUAS etapas (desempenho):
        1) acha os ids que atendem aos filtros, usando índices (data, FKs);
        2) busca a ficha resumida desses ids na view vw_acidente_detalhe.
+    Sem `limite`, traz todos; se forem muitos (> 5.000), a etapa 1 vira
+    subconsulta do IN, e a lista de ids não precisa ir e voltar.
     O WHERE é montado só com trechos FIXOS; os valores vão em `params`."""
     where = ["a.data BETWEEN %s AND %s"]
     params: list = [f["data_ini"], f["data_fim"]]
@@ -246,15 +248,23 @@ def buscar_acidentes(f: dict, limite: int = 300, log: list | None = None) -> pd.
                      " AND at1.id_tipo = %s)")
         params.append(int(f["id_tipo"]))
 
-    sql_ids = (
-        "SELECT a.id\n"
-        "  FROM acidente a\n"
-        "  JOIN cidade c ON c.id = a.id_cidade\n"
-        " WHERE " + "\n   AND ".join(where) + "\n"
-        " ORDER BY a.data DESC, a.horario DESC, a.id DESC\n"
-        " LIMIT %s"
-    )
-    ids = consultar(sql_ids, tuple(params + [limite]), log)["id"].tolist()
+    filtro_ids = ("SELECT a.id\n"
+                  "  FROM acidente a\n"
+                  "  JOIN cidade c ON c.id = a.id_cidade\n"
+                  " WHERE " + "\n   AND ".join(where))
+    if limite is None:
+        ids = consultar(filtro_ids, tuple(params), log)["id"].tolist()
+        if len(ids) > 5000:
+            # muitos acidentes: a etapa 1 vira subconsulta do IN (uma ida ao banco)
+            sql = ("SELECT id, data, dia_semana, horario, uf, municipio, br, km, classificacao,\n"
+                   "       causa_principal, tipos, veiculos, pessoas, feridos, mortos\n"
+                   "  FROM vw_acidente_detalhe\n"
+                   " WHERE id IN (" + filtro_ids + ")\n"
+                   " ORDER BY data DESC, horario DESC, id DESC")
+            return consultar(sql, tuple(params), log)
+    else:
+        sql_ids = filtro_ids + "\n ORDER BY a.data DESC, a.horario DESC, a.id DESC\n LIMIT %s"
+        ids = consultar(sql_ids, tuple(params + [limite]), log)["id"].tolist()
     if not ids:
         return pd.DataFrame()
 
@@ -334,11 +344,14 @@ def ficha_acidente(id_acidente: int, log: list | None = None) -> dict:
             "veiculos": veiculos, "pessoas": pessoas}
 
 
-def buscar_pessoas(f: dict, limite: int = 500, log: list | None = None) -> pd.DataFrame:
+def buscar_pessoas(f: dict, limite: int | None = None, log: list | None = None) -> pd.DataFrame:
     """Pessoas envolvidas, com filtros por período, UF, papel, estado físico,
     sexo e faixa de idade (view vw_pessoa_detalhe)."""
     where = ["data BETWEEN %s AND %s"]
     params: list = [f["data_ini"], f["data_fim"]]
+    if f.get("id_acidente"):
+        where.append("id_acidente = %s")
+        params.append(int(f["id_acidente"]))
     for coluna in ("uf", "tipo_envolvido", "estado_fisico", "sexo"):
         valores = f.get(coluna)
         if valores:
@@ -354,16 +367,21 @@ def buscar_pessoas(f: dict, limite: int = 500, log: list | None = None) -> pd.Da
            "       idade, sexo, id_veiculo, tipo_veiculo\n"
            "  FROM vw_pessoa_detalhe\n"
            " WHERE " + "\n   AND ".join(where) + "\n"
-           " ORDER BY data DESC, pesid DESC\n"
-           " LIMIT %s")
-    return consultar(sql, tuple(params + [limite]), log)
+           " ORDER BY data DESC, pesid DESC")
+    if limite is not None:
+        sql += "\n LIMIT %s"
+        params.append(limite)
+    return consultar(sql, tuple(params), log)
 
 
-def buscar_veiculos(f: dict, limite: int = 500, log: list | None = None) -> pd.DataFrame:
+def buscar_veiculos(f: dict, limite: int | None = None, log: list | None = None) -> pd.DataFrame:
     """Veículos por tipo, marca (contém), faixa de ano e período do acidente.
     LEFT JOIN em pessoa para contar ocupantes (0 = veículo sem pessoa)."""
     where = ["a.data BETWEEN %s AND %s"]
     params: list = [f["data_ini"], f["data_fim"]]
+    if f.get("id_acidente"):
+        where.append("v.id_acidente = %s")
+        params.append(int(f["id_acidente"]))
     if f.get("ids_tipo"):
         where.append("v.id_tipo_veiculo IN (" + ", ".join(["%s"] * len(f["ids_tipo"])) + ")")
         params += [int(x) for x in f["ids_tipo"]]
@@ -385,9 +403,11 @@ def buscar_veiculos(f: dict, limite: int = 500, log: list | None = None) -> pd.D
            "  LEFT JOIN pessoa p   ON p.id_veiculo = v.id\n"
            " WHERE " + "\n   AND ".join(where) + "\n"
            " GROUP BY v.id, v.id_acidente, a.data, tv.descricao, v.marca, v.ano_fabricacao\n"
-           " ORDER BY a.data DESC, v.id DESC\n"
-           " LIMIT %s")
-    return consultar(sql, tuple(params + [limite]), log)
+           " ORDER BY a.data DESC, v.id DESC")
+    if limite is not None:
+        sql += "\n LIMIT %s"
+        params.append(limite)
+    return consultar(sql, tuple(params), log)
 
 
 def resumo_causas(data_ini: date, data_fim: date, log: list | None = None) -> pd.DataFrame:
@@ -442,6 +462,8 @@ def validar_novo_acidente(dados: dict, causas: list[int], principal: int | None,
         erros.append("Informe ao menos um traçado da via.")
     if not pessoas:
         erros.append("Cadastre ao menos uma pessoa envolvida.")
+    if not dados.get("id_uop"):
+        erros.append("Escolha a UOP responsável (superintendência → delegacia → UOP).")
     if dados.get("km") is not None and not dados.get("br"):
         erros.append("Só existe km quando há BR informada.")
     rotulos = {v["rotulo"] for v in veiculos}
@@ -461,8 +483,8 @@ def validar_novo_acidente(dados: dict, causas: list[int], principal: int | None,
 SQL_INSERT_ACIDENTE = """
     INSERT INTO acidente (data, horario, br, km, sentido, tipo_pista, uso_solo, classificacao,
                           latitude, longitude, id_cidade, condicao_meteorologica, fase_dia,
-                          id_uop, id_delegacia, id_superintendencia)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                          id_uop)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
 SQL_INSERT_CAUSA = "INSERT INTO causa_acidente (id_acidente, id_causa, principal) VALUES (%s, %s, %s)"
 SQL_INSERT_TIPO = "INSERT INTO acidente_tipo (id_acidente, ordem, id_tipo) VALUES (%s, %s, %s)"
@@ -495,8 +517,7 @@ def inserir_acidente(dados: dict, causas: list[int], principal: int, tipos: list
                           dados["sentido"], dados["tipo_pista"], dados["uso_solo"],
                           classificacao_calculada(pessoas), dados["latitude"], dados["longitude"],
                           dados["id_cidade"], dados["condicao_meteorologica"], dados["fase_dia"],
-                          dados.get("id_uop"), dados.get("id_delegacia"),
-                          dados.get("id_superintendencia"))
+                          dados.get("id_uop"))
             cur.execute(SQL_INSERT_ACIDENTE, p_acidente)
             _registrar(log, SQL_INSERT_ACIDENTE, p_acidente)
             id_acidente = cur.lastrowid

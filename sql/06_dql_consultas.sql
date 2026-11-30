@@ -139,9 +139,9 @@ SELECT at2.tracado                                            AS tracado,
  ORDER BY obitos DESC;
 
 -- @Q07 | Ranking das superintendências da PRF
--- Objetivo: carga de trabalho e gravidade por superintendência. Resolve o
--- ARCO: a superintendência vem da UOP, ou da delegacia, ou direto do acidente.
--- Técnicas: CTE, cadeia de LEFT JOIN com COALESCE, GROUP BY, COUNT, SUM.
+-- Objetivo: carga de trabalho e gravidade por superintendência. A
+-- superintendência vem pela hierarquia UOP → delegacia → superintendência.
+-- Técnicas: CTE, cadeia de LEFT JOIN (hierarquia), COALESCE, GROUP BY, COUNT, SUM.
 WITH totais AS (
     SELECT id_acidente, SUM(estado_fisico = 'Óbito') AS mortos
       FROM pessoa GROUP BY id_acidente
@@ -152,8 +152,8 @@ SELECT COALESCE(s.sigla, '(sem unidade)')                     AS superintendenci
        ROUND(100 * COALESCE(SUM(t.mortos), 0) / COUNT(*), 2)  AS obitos_por_100_acidentes
   FROM acidente a
   LEFT JOIN uop              u ON u.id = a.id_uop
-  LEFT JOIN delegacia        d ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
-  LEFT JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+  LEFT JOIN delegacia        d ON d.id = u.id_delegacia
+  LEFT JOIN superintendencia s ON s.id = d.id_superintendencia
   LEFT JOIN totais           t ON t.id_acidente = a.id
  WHERE a.data BETWEEN @data_ini AND @data_fim
  GROUP BY superintendencia
@@ -346,8 +346,8 @@ SELECT a.id,
   FROM acidente a
  INNER JOIN cidade                 c  ON c.id  = a.id_cidade
   LEFT JOIN uop                    u  ON u.id  = a.id_uop
-  LEFT JOIN delegacia              d  ON d.id  = COALESCE(u.id_delegacia, a.id_delegacia)
-  LEFT JOIN superintendencia       s  ON s.id  = COALESCE(d.id_superintendencia, a.id_superintendencia)
+  LEFT JOIN delegacia              d  ON d.id  = u.id_delegacia
+  LEFT JOIN superintendencia       s  ON s.id  = d.id_superintendencia
  WHERE a.id = @id_acidente;
 
 -- @Q17 | Os 15 municípios com mais acidentes
@@ -372,15 +372,15 @@ SELECT c.nome                         AS municipio,
 -- @Q18 | Acidentes atendidos por superintendência de outra UF
 -- Objetivo: evidenciar a regra de negócio "a regional nem sempre é da UF do
 -- acidente" (ex.: entorno do DF em Goiás atendido pela SPRF-DF).
--- Técnicas: cadeia de JOIN com COALESCE (arco), condição sobre texto (RIGHT), GROUP BY, COUNT.
+-- Técnicas: cadeia de INNER JOIN (hierarquia), condição sobre texto (RIGHT), GROUP BY, COUNT.
 SELECT c.uf                    AS uf_do_acidente,
        s.sigla                 AS superintendencia,
        COUNT(*)                AS acidentes
   FROM acidente a
  INNER JOIN cidade           c ON c.id = a.id_cidade
-  LEFT JOIN uop              u ON u.id = a.id_uop
-  LEFT JOIN delegacia        d ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
- INNER JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+ INNER JOIN uop              u ON u.id = a.id_uop
+ INNER JOIN delegacia        d ON d.id = u.id_delegacia
+ INNER JOIN superintendencia s ON s.id = d.id_superintendencia
  WHERE s.sigla LIKE 'SPRF-%'
    AND RIGHT(s.sigla, 2) <> c.uf
  GROUP BY c.uf, s.sigla
@@ -389,7 +389,7 @@ SELECT c.uf                    AS uf_do_acidente,
 -- @Q19 | Qualidade do registro: dados não informados por superintendência
 -- Objetivo: onde a PRF mais deixa de registrar o estado físico, o sexo e a
 -- idade das pessoas — o que limita as análises de vítimas daquela região.
--- Técnicas: INNER JOIN, cadeia de LEFT JOIN com COALESCE (arco), GROUP BY,
+-- Técnicas: INNER JOIN, cadeia de LEFT JOIN (hierarquia), GROUP BY,
 -- COUNT, SUM e AVG condicionais (AVG de uma comparação = percentual), filtro temporal.
 SELECT COALESCE(s.sigla, '(sem unidade)')                         AS superintendencia,
        COUNT(*)                                                   AS pessoas,
@@ -401,8 +401,8 @@ SELECT COALESCE(s.sigla, '(sem unidade)')                         AS superintend
   FROM pessoa p
  INNER JOIN acidente         a ON a.id = p.id_acidente
   LEFT JOIN uop              u ON u.id = a.id_uop
-  LEFT JOIN delegacia        d ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
-  LEFT JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+  LEFT JOIN delegacia        d ON d.id = u.id_delegacia
+  LEFT JOIN superintendencia s ON s.id = d.id_superintendencia
  WHERE a.data BETWEEN @data_ini AND @data_fim
  GROUP BY superintendencia
  ORDER BY pct_estado_nao_informado DESC;
@@ -430,3 +430,78 @@ SELECT a.id,
  WHERE a.data BETWEEN @data_ini AND @data_fim
  ORDER BY x.no_estado DESC, a.data DESC
  LIMIT 50;
+
+-- @Q21 | Vítimas por sexo
+-- Objetivo: como homens e mulheres aparecem entre ilesos, feridos e mortos,
+-- e a letalidade de cada grupo. "Não Informado" e "Ignorado" ficam juntos.
+-- Técnicas: CASE, INNER JOIN, GROUP BY, COUNT/SUM/AVG condicionais, filtro temporal.
+SELECT CASE WHEN p.sexo IN ('Masculino', 'Feminino') THEN p.sexo
+            ELSE '(não informado)' END                         AS sexo,
+       COUNT(*)                                                AS pessoas,
+       SUM(p.estado_fisico = 'Ileso')                          AS ilesos,
+       SUM(p.estado_fisico IN ('Lesões Leves', 'Lesões Graves')) AS feridos,
+       SUM(p.estado_fisico = 'Óbito')                          AS obitos,
+       ROUND(100 * AVG(p.estado_fisico = 'Óbito'), 2)          AS pct_obito
+  FROM pessoa p
+ INNER JOIN acidente a ON a.id = p.id_acidente
+ WHERE a.data BETWEEN @data_ini AND @data_fim
+ GROUP BY 1
+ ORDER BY obitos DESC;
+
+-- @Q22 | Idade da frota envolvida
+-- Objetivo: quantos anos tinham os veículos acidentados (ano do acidente −
+-- ano de fabricação) e se veículos mais velhos têm ocupantes morrendo mais.
+-- Ano 1900 é valor de preenchimento da PRF: conta como não informado.
+-- Técnicas: tabela derivada (um registro por veículo), LEFT JOIN, CASE para
+-- faixas, GROUP BY, SUM, NULLIF, filtro temporal.
+SELECT x.faixa                                                  AS faixa_idade,
+       COUNT(*)                                                 AS veiculos,
+       SUM(x.ocupantes)                                         AS ocupantes,
+       SUM(x.obitos)                                            AS obitos,
+       ROUND(100 * SUM(x.obitos) / NULLIF(SUM(x.ocupantes), 0), 2) AS pct_obito
+  FROM (SELECT v.id,
+               CASE WHEN v.ano_fabricacao IS NULL OR v.ano_fabricacao <= 1900
+                         THEN '(não informado)'
+                    WHEN YEAR(a.data) - v.ano_fabricacao <= 5  THEN '00-05 anos'
+                    WHEN YEAR(a.data) - v.ano_fabricacao <= 10 THEN '06-10 anos'
+                    WHEN YEAR(a.data) - v.ano_fabricacao <= 15 THEN '11-15 anos'
+                    WHEN YEAR(a.data) - v.ano_fabricacao <= 20 THEN '16-20 anos'
+                    ELSE '21+ anos' END                         AS faixa,
+               COUNT(p.pesid)                                   AS ocupantes,
+               COALESCE(SUM(p.estado_fisico = 'Óbito'), 0)      AS obitos
+          FROM veiculo v
+         INNER JOIN acidente a ON a.id = v.id_acidente
+          LEFT JOIN pessoa   p ON p.id_veiculo = v.id
+         WHERE a.data BETWEEN @data_ini AND @data_fim
+         GROUP BY v.id, faixa) x
+ GROUP BY x.faixa
+ ORDER BY x.faixa;
+
+-- @Q23 | Marcas mais envolvidas em acidentes com morte
+-- Objetivo: as 15 marcas com mais veículos em acidentes com vítimas fatais e
+-- a parcela dos veículos de cada marca que esteve nesse tipo de acidente.
+-- A PRF grava "MARCA/MODELO"; o prefixo I/ (importado) é pulado, e reboques
+-- e semirreboques (R/, REB/, SR/) ficam de fora. Siglas viram o nome da marca.
+-- Técnicas: tabela derivada, funções de texto (SUBSTRING_INDEX), CASE,
+-- INNER JOIN, GROUP BY, SUM/AVG condicionais, ORDER BY + LIMIT, filtro temporal.
+SELECT CASE m.sigla WHEN 'VW'     THEN 'VOLKSWAGEN'
+                    WHEN 'GM'     THEN 'CHEVROLET'
+                    WHEN 'CHEV'   THEN 'CHEVROLET'
+                    WHEN 'M.BENZ' THEN 'MERCEDES-BENZ'
+                    WHEN 'MMC'    THEN 'MITSUBISHI'
+                    ELSE m.sigla END                             AS marca,
+       COUNT(*)                                                  AS veiculos,
+       SUM(m.classificacao = 'Com Vítimas Fatais')               AS em_acidentes_fatais,
+       ROUND(100 * AVG(m.classificacao = 'Com Vítimas Fatais'), 2) AS pct_fatais
+  FROM (SELECT a.classificacao,
+               CASE WHEN v.marca LIKE 'I/%'
+                         THEN SUBSTRING_INDEX(SUBSTRING_INDEX(v.marca, '/', -1), ' ', 1)
+                    ELSE SUBSTRING_INDEX(SUBSTRING_INDEX(v.marca, '/', 1), ' ', 1) END AS sigla
+          FROM veiculo v
+         INNER JOIN acidente a ON a.id = v.id_acidente
+         WHERE a.data BETWEEN @data_ini AND @data_fim
+           AND v.marca IS NOT NULL
+           AND v.marca NOT LIKE 'SR/%' AND v.marca NOT LIKE 'R/%' AND v.marca NOT LIKE 'REB/%') m
+ GROUP BY marca
+ ORDER BY em_acidentes_fatais DESC
+ LIMIT 15;

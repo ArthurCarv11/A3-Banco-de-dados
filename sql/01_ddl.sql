@@ -167,12 +167,11 @@ CREATE TABLE tipo_veiculo (
 --     * Atributo composto "local" (br, km, sentido, cidade) foi decomposto em
 --       colunas simples + FK para cidade. "Coordenadas" (latitude, longitude)
 --       também viraram duas colunas.
---     * Unidade da PRF responsável: ARCO EXCLUSIVO. O acidente aponta para a
---       unidade MAIS ESPECÍFICA conhecida: a UOP; se não houver UOP, a delegacia;
---       se não houver delegacia, a superintendência. Nunca duas ao mesmo tempo
---       (ck_acidente_unidade_unica), por isso não há dependência transitiva.
---       No CSV: 73.044 com UOP, 76 só com delegacia, 33 só com superintendência
---       e 3 sem nenhuma unidade.
+--     * Unidade da PRF responsável: o acidente guarda SÓ a UOP (id_uop). A
+--       delegacia e a superintendência vêm pela hierarquia
+--       uop.id_delegacia → delegacia.id_superintendencia, sem serem repetidas
+--       no acidente (sem dependência transitiva). No CSV, 73.044 acidentes têm
+--       UOP; os 112 sem UOP ficam com id_uop NULL (regra R10 da carga).
 -- -----------------------------------------------------------------------------
 CREATE TABLE acidente (
     id                  INT UNSIGNED      NOT NULL AUTO_INCREMENT
@@ -204,17 +203,10 @@ CREATE TABLE acidente (
     id_cidade           SMALLINT UNSIGNED NOT NULL
                         COMMENT 'FK: município onde ocorreu o acidente (e, por ele, a UF)',
     id_uop              SMALLINT UNSIGNED NULL
-                        COMMENT 'FK (arco): UOP responsável; preenchida quando a UOP é conhecida',
-    id_delegacia        SMALLINT UNSIGNED NULL
-                        COMMENT 'FK (arco): delegacia responsável, só quando NÃO há UOP',
-    id_superintendencia SMALLINT UNSIGNED NULL
-                        COMMENT 'FK (arco): superintendência responsável, só quando NÃO há UOP nem delegacia',
+                        COMMENT 'FK: UOP responsável (dela vêm a delegacia e a superintendência); NULL quando a PRF não informou a UOP',
     CONSTRAINT pk_acidente PRIMARY KEY (id),
     CONSTRAINT fk_acidente_cidade      FOREIGN KEY (id_cidade)   REFERENCES cidade (id),
     CONSTRAINT fk_acidente_uop         FOREIGN KEY (id_uop)       REFERENCES uop (id),
-    CONSTRAINT fk_acidente_delegacia   FOREIGN KEY (id_delegacia) REFERENCES delegacia (id),
-    CONSTRAINT fk_acidente_superintendencia
-        FOREIGN KEY (id_superintendencia) REFERENCES superintendencia (id),
     -- Domínios levantados do CSV (perfilamento de 2024):
     CONSTRAINT ck_acidente_sentido    CHECK (sentido IN ('Crescente','Decrescente','Não Informado')),
     CONSTRAINT ck_acidente_tipo_pista CHECK (tipo_pista IN ('Simples','Dupla','Múltipla')),
@@ -235,9 +227,6 @@ CREATE TABLE acidente (
     CONSTRAINT ck_acidente_km_br     CHECK (km IS NULL OR br IS NOT NULL),          -- não existe km sem BR
     CONSTRAINT ck_acidente_latitude  CHECK (latitude  BETWEEN -34 AND 6),            -- caixa geográfica do Brasil
     CONSTRAINT ck_acidente_longitude CHECK (longitude BETWEEN -74 AND -28),
-    -- Arco exclusivo: no máximo UMA das três unidades preenchida.
-    CONSTRAINT ck_acidente_unidade_unica CHECK (
-          (id_uop IS NOT NULL) + (id_delegacia IS NOT NULL) + (id_superintendencia IS NOT NULL) <= 1),
     -- Índices de busca (as FKs já ganham índice automático no InnoDB):
     INDEX idx_acidente_data (data),                 -- filtros temporais (BETWEEN datas)
     INDEX idx_acidente_br_km (br, km),              -- trechos críticos por BR/km

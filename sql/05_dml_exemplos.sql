@@ -249,9 +249,9 @@ SELECT SUM(id <  9000001) AS acidentes_prf,
 --     → ERROR 1451: Cannot delete or update a parent row: a foreign key constraint fails
 -- DELETE FROM acidente WHERE id = 571772;
 
--- 4.6 Unidade da PRF dupla (UOP e delegacia ao mesmo tempo)
---     → ERROR 3819: Check constraint 'ck_acidente_unidade_unica' is violated.
--- UPDATE acidente SET id_delegacia = 1 WHERE id = @id_ac1;
+-- 4.6 UOP inexistente
+--     → ERROR 1452: ... foreign key constraint fails (fk_acidente_uop)
+-- UPDATE acidente SET id_uop = 9999 WHERE id = @id_ac1;
 
 -- 4.7 Fase do dia fora da lista (v2: era FK, agora é CHECK)
 --     → ERROR 3819: Check constraint 'ck_acidente_fase_dia' is violated.

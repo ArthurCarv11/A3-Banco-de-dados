@@ -89,16 +89,14 @@ SELECT t.verificacao, t.esperado, t.obtido,
     UNION ALL SELECT 'B-R9 veiculos sem nenhuma pessoa', 17192,
            (SELECT COUNT(*) FROM veiculo v
              WHERE NOT EXISTS (SELECT 1 FROM pessoa p WHERE p.id_veiculo = v.id))
-    -- R10: arco da unidade responsável
+    -- R10: o acidente guarda só a UOP
     UNION ALL SELECT 'B-R10 acidentes ligados a UOP', 73044,
            (SELECT COUNT(*) FROM acidente WHERE id_uop IS NOT NULL)
-    UNION ALL SELECT 'B-R10 acidentes so com delegacia (sem UOP)', 76,
-           (SELECT COUNT(*) FROM acidente WHERE id_delegacia IS NOT NULL)
-    UNION ALL SELECT 'B-R10 acidentes so com superintendencia', 33,
-           (SELECT COUNT(*) FROM acidente WHERE id_superintendencia IS NOT NULL)
-    UNION ALL SELECT 'B-R10 acidentes sem unidade da PRF', 3,
-           (SELECT COUNT(*) FROM acidente
-             WHERE id_uop IS NULL AND id_delegacia IS NULL AND id_superintendencia IS NULL)
+    UNION ALL SELECT 'B-R10 acidentes sem UOP (id_uop NULL)', 112,
+           (SELECT COUNT(*) FROM acidente WHERE id_uop IS NULL)
+    UNION ALL SELECT 'B-R10 sem UOP, mas com delegacia/superint. no CSV (nao guardada)', 109,
+           (SELECT COUNT(DISTINCT id) FROM stg_acidente_csv
+             WHERE uop IN ('N/A', 'NA') AND (delegacia NOT IN ('N/A', 'NA') OR regional NOT IN ('N/A', 'NA')))
     -- R11: dia_semana do CSV confere com o calculado a partir da data
     UNION ALL SELECT 'B-R11 dia_semana do CSV diferente do calculado', 0,
            (SELECT COUNT(*) FROM (SELECT DISTINCT id, data_inversa, dia_semana FROM stg_acidente_csv) x
@@ -156,20 +154,22 @@ SELECT t.verificacao, t.esperado, t.obtido,
     -- RN06: hierarquia estrita — já garantida pelas FKs uop→delegacia→superintendência
     UNION ALL SELECT 'C-RN06 UOPs sem delegacia', 0,
            (SELECT COUNT(*) FROM uop u LEFT JOIN delegacia d ON d.id = u.id_delegacia WHERE d.id IS NULL)
-    -- RN07: acidente atendido por superintendência de outra UF (fato do CSV):
-    --       1.289 por SPRF de outra UF + 2 pela UniPRF (unidade nacional, sem UF)
-    UNION ALL SELECT 'C-RN07 acidentes da UniPRF (sem UF)', 2,
+    -- RN07: acidente atendido por superintendência de outra UF (fato do CSV,
+    --       contado só entre os acidentes com UOP, os únicos que guardam a unidade):
+    --       1.285 por SPRF de outra UF. Os 2 da UniPRF (unidade nacional) e 4 de
+    --       outra UF não tinham UOP, então não ficam ligados a nenhuma unidade (R10).
+    UNION ALL SELECT 'C-RN07 acidentes ligados a UniPRF (os 2 do CSV nao tem UOP)', 0,
            (SELECT COUNT(*) FROM acidente a
-              LEFT JOIN uop u        ON u.id = a.id_uop
-              LEFT JOIN delegacia d  ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
-              JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+              JOIN uop u              ON u.id = a.id_uop
+              JOIN delegacia d        ON d.id = u.id_delegacia
+              JOIN superintendencia s ON s.id = d.id_superintendencia
              WHERE s.sigla = 'UniPRF')
-    UNION ALL SELECT 'C-RN07 acidentes atendidos por SPRF de outra UF', 1289,
+    UNION ALL SELECT 'C-RN07 acidentes atendidos por SPRF de outra UF', 1285,
            (SELECT COUNT(*) FROM acidente a
               JOIN cidade c ON c.id = a.id_cidade
-              LEFT JOIN uop u        ON u.id = a.id_uop
-              LEFT JOIN delegacia d  ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
-              JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+              JOIN uop u              ON u.id = a.id_uop
+              JOIN delegacia d        ON d.id = u.id_delegacia
+              JOIN superintendencia s ON s.id = d.id_superintendencia
              WHERE s.sigla LIKE 'SPRF-%' AND RIGHT(s.sigla, 2) <> c.uf)
     -- RN08: classificação registrada x classificação calculada pelo estado físico
     UNION ALL SELECT 'C-RN08 classificacao divergente do estado fisico', 0,
@@ -190,11 +190,9 @@ SELECT t.verificacao, t.esperado, t.obtido,
            (SELECT COUNT(*) FROM (SELECT nome FROM cidade GROUP BY nome HAVING COUNT(*) > 1) x)
   ) AS t;
 
--- Distribuição do arco (para o relatório)
-SELECT CASE WHEN id_uop IS NOT NULL              THEN '1. UOP'
-            WHEN id_delegacia IS NOT NULL        THEN '2. so delegacia'
-            WHEN id_superintendencia IS NOT NULL THEN '3. so superintendencia'
-            ELSE '4. nenhuma' END AS unidade_registrada,
+-- Acidentes com e sem UOP (para o relatório)
+SELECT CASE WHEN id_uop IS NOT NULL THEN '1. com UOP'
+            ELSE '2. sem UOP (id_uop NULL)' END AS unidade_registrada,
        COUNT(*) AS acidentes
   FROM acidente
  GROUP BY unidade_registrada

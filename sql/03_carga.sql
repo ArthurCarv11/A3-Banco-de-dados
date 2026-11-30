@@ -24,8 +24,11 @@
 --     R7  ano_fabricacao = 0            → NULL
 --     R8  marca "Não Informado/Não Informado" → NULL
 --     R9  linha sem pesid (veículo sem pessoa) → gera veículo, não gera pessoa
---     R10 UOP/delegacia ausentes        → acidente aponta para a unidade mais
---                                         específica conhecida (arco)
+--     R10 UOP ausente ("N/A")           → id_uop NULL. Nos 109 acidentes sem UOP
+--                                         em que a PRF informou só a delegacia
+--                                         ou só a superintendência, essa unidade
+--                                         não é guardada (o acidente liga-se à
+--                                         PRF apenas pela UOP)
 --     R11 dia_semana e ilesos/feridos/mortos → NÃO carregados (derivados)
 --     R12 fase do dia "Pleno dia"       → "Pleno Dia" (grafia padronizada, como
 --                                         "Plena Noite"; versão 2, parte 1)
@@ -112,7 +115,7 @@ SELECT 'tipo_veiculo' AS tabela, ROW_COUNT() AS linhas_inseridas;
 -- -----------------------------------------------------------------------------
 INSERT INTO acidente (id, data, horario, br, km, sentido, tipo_pista, uso_solo,
                       classificacao, latitude, longitude, condicao_meteorologica,
-                      fase_dia, id_cidade, id_uop, id_delegacia, id_superintendencia)
+                      fase_dia, id_cidade, id_uop)
 SELECT CAST(s.id AS UNSIGNED),
        CAST(s.data_inversa AS DATE),
        CAST(s.horario AS TIME),
@@ -128,19 +131,13 @@ SELECT CAST(s.id AS UNSIGNED),
        -- R12: a colação é sem caixa, então 'Pleno dia' casa com o WHEN e sai padronizado
        CASE s.fase_dia WHEN 'Pleno Dia' THEN 'Pleno Dia' ELSE s.fase_dia END,
        c.id,
-       -- R10: arco "unidade mais específica conhecida"
-       u.id                                              AS id_uop,
-       CASE WHEN u.id IS NULL THEN d.id END              AS id_delegacia,
-       CASE WHEN u.id IS NULL AND d.id IS NULL THEN sp.id END AS id_superintendencia
+       u.id                                              AS id_uop   -- R10: NULL sem UOP
   FROM (SELECT DISTINCT id, data_inversa, horario, br, km, sentido_via, tipo_pista,
                         uso_solo, classificacao_acidente, latitude, longitude,
-                        municipio, uf, condicao_metereologica, fase_dia,
-                        uop, delegacia, regional
+                        municipio, uf, condicao_metereologica, fase_dia, uop
           FROM stg_acidente_csv) AS s
   JOIN cidade                 c  ON c.nome = s.municipio AND c.uf = s.uf
   LEFT JOIN uop              u  ON u.sigla  = s.uop         -- 'N/A' não casa → NULL
-  LEFT JOIN delegacia         d  ON d.sigla  = s.delegacia
-  LEFT JOIN superintendencia  sp ON sp.sigla = s.regional
  ORDER BY 1;
 SELECT 'acidente' AS tabela, ROW_COUNT() AS linhas_inseridas;
 

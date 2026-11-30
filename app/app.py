@@ -8,13 +8,14 @@ Execute a partir da raiz do projeto:
     streamlit run app/app.py
 
 Monta a navegação entre as quatro telas (Consulta, Inserção, Exclusão e
-Painel) e a barra lateral com a identificação da equipe e o status da
+Painel) e a barra lateral com o status da
 conexão com o MySQL da VM.
 """
 
 import streamlit as st
 
 import db
+from visual import aplicar_estilo
 
 st.set_page_config(page_title="USUPORT — Time Índice", page_icon=":material/emergency:",
                    layout="wide")
@@ -28,13 +29,9 @@ navegacao = st.navigation([
 ])
 
 with st.sidebar:
-    st.markdown("### Time Índice — USUPORT")
-    st.caption("UNIFACS · Campus CTN · Salvador  \n"
-               "UC Projeto Integrador de Banco de Dados — A3  \n"
-               "Professores: Sergio Spinola e Alexandre Anunciação  \n"
-               "Equipe: Time Índice — Grupo 4")
+    # só o status da conexão: verde = ligado ao MySQL; vermelho = erro (2003 rede, 1045 senha)
     ok, mensagem = db.testar_conexao()
     (st.success if ok else st.error)(mensagem, icon=":material/database:")
-    st.caption("Sinistros em rodovias federais — base PRF 2024, normalizada até a 3FN.")
 
+aplicar_estilo()          # cartões, tipografia e cores (claro/escuro) de todas as telas
 navegacao.run()

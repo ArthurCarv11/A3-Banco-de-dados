@@ -188,12 +188,11 @@ CREATE TABLE tipo_veiculo (
 --     * Atributo composto "local" (br, km, sentido, cidade) foi decomposto em
 --       colunas simples + FK para cidade. "Coordenadas" (latitude, longitude)
 --       também viraram duas colunas.
---     * Unidade da PRF responsável: ARCO EXCLUSIVO. O acidente aponta para a
---       unidade MAIS ESPECÍFICA conhecida: a UOP; se não houver UOP, a delegacia;
---       se não houver delegacia, a superintendência. Nunca duas ao mesmo tempo
---       (ck_acidente_unidade_unica), por isso não há dependência transitiva.
---       No CSV: 73.044 com UOP, 76 só com delegacia, 33 só com superintendência
---       e 3 sem nenhuma unidade.
+--     * Unidade da PRF responsável: o acidente guarda SÓ a UOP (id_uop). A
+--       delegacia e a superintendência vêm pela hierarquia
+--       uop.id_delegacia → delegacia.id_superintendencia, sem serem repetidas
+--       no acidente (sem dependência transitiva). No CSV, 73.044 acidentes têm
+--       UOP; os 112 sem UOP ficam com id_uop NULL (regra R10 da carga).
 -- -----------------------------------------------------------------------------
 CREATE TABLE acidente (
     id                  INT UNSIGNED      NOT NULL AUTO_INCREMENT
@@ -225,17 +224,10 @@ CREATE TABLE acidente (
     id_cidade           SMALLINT UNSIGNED NOT NULL
                         COMMENT 'FK: município onde ocorreu o acidente (e, por ele, a UF)',
     id_uop              SMALLINT UNSIGNED NULL
-                        COMMENT 'FK (arco): UOP responsável; preenchida quando a UOP é conhecida',
-    id_delegacia        SMALLINT UNSIGNED NULL
-                        COMMENT 'FK (arco): delegacia responsável, só quando NÃO há UOP',
-    id_superintendencia SMALLINT UNSIGNED NULL
-                        COMMENT 'FK (arco): superintendência responsável, só quando NÃO há UOP nem delegacia',
+                        COMMENT 'FK: UOP responsável (dela vêm a delegacia e a superintendência); NULL quando a PRF não informou a UOP',
     CONSTRAINT pk_acidente PRIMARY KEY (id),
     CONSTRAINT fk_acidente_cidade      FOREIGN KEY (id_cidade)   REFERENCES cidade (id),
     CONSTRAINT fk_acidente_uop         FOREIGN KEY (id_uop)       REFERENCES uop (id),
-    CONSTRAINT fk_acidente_delegacia   FOREIGN KEY (id_delegacia) REFERENCES delegacia (id),
-    CONSTRAINT fk_acidente_superintendencia
-        FOREIGN KEY (id_superintendencia) REFERENCES superintendencia (id),
     -- Domínios levantados do CSV (perfilamento de 2024):
     CONSTRAINT ck_acidente_sentido    CHECK (sentido IN ('Crescente','Decrescente','Não Informado')),
     CONSTRAINT ck_acidente_tipo_pista CHECK (tipo_pista IN ('Simples','Dupla','Múltipla')),
@@ -256,9 +248,6 @@ CREATE TABLE acidente (
     CONSTRAINT ck_acidente_km_br     CHECK (km IS NULL OR br IS NOT NULL),          -- não existe km sem BR
     CONSTRAINT ck_acidente_latitude  CHECK (latitude  BETWEEN -34 AND 6),            -- caixa geográfica do Brasil
     CONSTRAINT ck_acidente_longitude CHECK (longitude BETWEEN -74 AND -28),
-    -- Arco exclusivo: no máximo UMA das três unidades preenchida.
-    CONSTRAINT ck_acidente_unidade_unica CHECK (
-          (id_uop IS NOT NULL) + (id_delegacia IS NOT NULL) + (id_superintendencia IS NOT NULL) <= 1),
     -- Índices de busca (as FKs já ganham índice automático no InnoDB):
     INDEX idx_acidente_data (data),                 -- filtros temporais (BETWEEN datas)
     INDEX idx_acidente_br_km (br, km),              -- trechos críticos por BR/km
@@ -582,8 +571,11 @@ SELECT COUNT(*)           AS linhas_carregadas,
 --     R7  ano_fabricacao = 0            → NULL
 --     R8  marca "Não Informado/Não Informado" → NULL
 --     R9  linha sem pesid (veículo sem pessoa) → gera veículo, não gera pessoa
---     R10 UOP/delegacia ausentes        → acidente aponta para a unidade mais
---                                         específica conhecida (arco)
+--     R10 UOP ausente ("N/A")           → id_uop NULL. Nos 109 acidentes sem UOP
+--                                         em que a PRF informou só a delegacia
+--                                         ou só a superintendência, essa unidade
+--                                         não é guardada (o acidente liga-se à
+--                                         PRF apenas pela UOP)
 --     R11 dia_semana e ilesos/feridos/mortos → NÃO carregados (derivados)
 --     R12 fase do dia "Pleno dia"       → "Pleno Dia" (grafia padronizada, como
 --                                         "Plena Noite"; versão 2, parte 1)
@@ -670,7 +662,7 @@ SELECT 'tipo_veiculo' AS tabela, ROW_COUNT() AS linhas_inseridas;
 -- -----------------------------------------------------------------------------
 INSERT INTO acidente (id, data, horario, br, km, sentido, tipo_pista, uso_solo,
                       classificacao, latitude, longitude, condicao_meteorologica,
-                      fase_dia, id_cidade, id_uop, id_delegacia, id_superintendencia)
+                      fase_dia, id_cidade, id_uop)
 SELECT CAST(s.id AS UNSIGNED),
        CAST(s.data_inversa AS DATE),
        CAST(s.horario AS TIME),
@@ -686,19 +678,13 @@ SELECT CAST(s.id AS UNSIGNED),
        -- R12: a colação é sem caixa, então 'Pleno dia' casa com o WHEN e sai padronizado
        CASE s.fase_dia WHEN 'Pleno Dia' THEN 'Pleno Dia' ELSE s.fase_dia END,
        c.id,
-       -- R10: arco "unidade mais específica conhecida"
-       u.id                                              AS id_uop,
-       CASE WHEN u.id IS NULL THEN d.id END              AS id_delegacia,
-       CASE WHEN u.id IS NULL AND d.id IS NULL THEN sp.id END AS id_superintendencia
+       u.id                                              AS id_uop   -- R10: NULL sem UOP
   FROM (SELECT DISTINCT id, data_inversa, horario, br, km, sentido_via, tipo_pista,
                         uso_solo, classificacao_acidente, latitude, longitude,
-                        municipio, uf, condicao_metereologica, fase_dia,
-                        uop, delegacia, regional
+                        municipio, uf, condicao_metereologica, fase_dia, uop
           FROM stg_acidente_csv) AS s
   JOIN cidade                 c  ON c.nome = s.municipio AND c.uf = s.uf
   LEFT JOIN uop              u  ON u.sigla  = s.uop         -- 'N/A' não casa → NULL
-  LEFT JOIN delegacia         d  ON d.sigla  = s.delegacia
-  LEFT JOIN superintendencia  sp ON sp.sigla = s.regional
  ORDER BY 1;
 SELECT 'acidente' AS tabela, ROW_COUNT() AS linhas_inseridas;
 
@@ -900,16 +886,14 @@ SELECT t.verificacao, t.esperado, t.obtido,
     UNION ALL SELECT 'B-R9 veiculos sem nenhuma pessoa', 17192,
            (SELECT COUNT(*) FROM veiculo v
              WHERE NOT EXISTS (SELECT 1 FROM pessoa p WHERE p.id_veiculo = v.id))
-    -- R10: arco da unidade responsável
+    -- R10: o acidente guarda só a UOP
     UNION ALL SELECT 'B-R10 acidentes ligados a UOP', 73044,
            (SELECT COUNT(*) FROM acidente WHERE id_uop IS NOT NULL)
-    UNION ALL SELECT 'B-R10 acidentes so com delegacia (sem UOP)', 76,
-           (SELECT COUNT(*) FROM acidente WHERE id_delegacia IS NOT NULL)
-    UNION ALL SELECT 'B-R10 acidentes so com superintendencia', 33,
-           (SELECT COUNT(*) FROM acidente WHERE id_superintendencia IS NOT NULL)
-    UNION ALL SELECT 'B-R10 acidentes sem unidade da PRF', 3,
-           (SELECT COUNT(*) FROM acidente
-             WHERE id_uop IS NULL AND id_delegacia IS NULL AND id_superintendencia IS NULL)
+    UNION ALL SELECT 'B-R10 acidentes sem UOP (id_uop NULL)', 112,
+           (SELECT COUNT(*) FROM acidente WHERE id_uop IS NULL)
+    UNION ALL SELECT 'B-R10 sem UOP, mas com delegacia/superint. no CSV (nao guardada)', 109,
+           (SELECT COUNT(DISTINCT id) FROM stg_acidente_csv
+             WHERE uop IN ('N/A', 'NA') AND (delegacia NOT IN ('N/A', 'NA') OR regional NOT IN ('N/A', 'NA')))
     -- R11: dia_semana do CSV confere com o calculado a partir da data
     UNION ALL SELECT 'B-R11 dia_semana do CSV diferente do calculado', 0,
            (SELECT COUNT(*) FROM (SELECT DISTINCT id, data_inversa, dia_semana FROM stg_acidente_csv) x
@@ -967,20 +951,22 @@ SELECT t.verificacao, t.esperado, t.obtido,
     -- RN06: hierarquia estrita — já garantida pelas FKs uop→delegacia→superintendência
     UNION ALL SELECT 'C-RN06 UOPs sem delegacia', 0,
            (SELECT COUNT(*) FROM uop u LEFT JOIN delegacia d ON d.id = u.id_delegacia WHERE d.id IS NULL)
-    -- RN07: acidente atendido por superintendência de outra UF (fato do CSV):
-    --       1.289 por SPRF de outra UF + 2 pela UniPRF (unidade nacional, sem UF)
-    UNION ALL SELECT 'C-RN07 acidentes da UniPRF (sem UF)', 2,
+    -- RN07: acidente atendido por superintendência de outra UF (fato do CSV,
+    --       contado só entre os acidentes com UOP, os únicos que guardam a unidade):
+    --       1.285 por SPRF de outra UF. Os 2 da UniPRF (unidade nacional) e 4 de
+    --       outra UF não tinham UOP, então não ficam ligados a nenhuma unidade (R10).
+    UNION ALL SELECT 'C-RN07 acidentes ligados a UniPRF (os 2 do CSV nao tem UOP)', 0,
            (SELECT COUNT(*) FROM acidente a
-              LEFT JOIN uop u        ON u.id = a.id_uop
-              LEFT JOIN delegacia d  ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
-              JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+              JOIN uop u              ON u.id = a.id_uop
+              JOIN delegacia d        ON d.id = u.id_delegacia
+              JOIN superintendencia s ON s.id = d.id_superintendencia
              WHERE s.sigla = 'UniPRF')
-    UNION ALL SELECT 'C-RN07 acidentes atendidos por SPRF de outra UF', 1289,
+    UNION ALL SELECT 'C-RN07 acidentes atendidos por SPRF de outra UF', 1285,
            (SELECT COUNT(*) FROM acidente a
               JOIN cidade c ON c.id = a.id_cidade
-              LEFT JOIN uop u        ON u.id = a.id_uop
-              LEFT JOIN delegacia d  ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
-              JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+              JOIN uop u              ON u.id = a.id_uop
+              JOIN delegacia d        ON d.id = u.id_delegacia
+              JOIN superintendencia s ON s.id = d.id_superintendencia
              WHERE s.sigla LIKE 'SPRF-%' AND RIGHT(s.sigla, 2) <> c.uf)
     -- RN08: classificação registrada x classificação calculada pelo estado físico
     UNION ALL SELECT 'C-RN08 classificacao divergente do estado fisico', 0,
@@ -1001,11 +987,9 @@ SELECT t.verificacao, t.esperado, t.obtido,
            (SELECT COUNT(*) FROM (SELECT nome FROM cidade GROUP BY nome HAVING COUNT(*) > 1) x)
   ) AS t;
 
--- Distribuição do arco (para o relatório)
-SELECT CASE WHEN id_uop IS NOT NULL              THEN '1. UOP'
-            WHEN id_delegacia IS NOT NULL        THEN '2. so delegacia'
-            WHEN id_superintendencia IS NOT NULL THEN '3. so superintendencia'
-            ELSE '4. nenhuma' END AS unidade_registrada,
+-- Acidentes com e sem UOP (para o relatório)
+SELECT CASE WHEN id_uop IS NOT NULL THEN '1. com UOP'
+            ELSE '2. sem UOP (id_uop NULL)' END AS unidade_registrada,
        COUNT(*) AS acidentes
   FROM acidente
  GROUP BY unidade_registrada
@@ -1273,9 +1257,9 @@ SELECT SUM(id <  9000001) AS acidentes_prf,
 --     → ERROR 1451: Cannot delete or update a parent row: a foreign key constraint fails
 -- DELETE FROM acidente WHERE id = 571772;
 
--- 4.6 Unidade da PRF dupla (UOP e delegacia ao mesmo tempo)
---     → ERROR 3819: Check constraint 'ck_acidente_unidade_unica' is violated.
--- UPDATE acidente SET id_delegacia = 1 WHERE id = @id_ac1;
+-- 4.6 UOP inexistente
+--     → ERROR 1452: ... foreign key constraint fails (fk_acidente_uop)
+-- UPDATE acidente SET id_uop = 9999 WHERE id = @id_ac1;
 
 -- 4.7 Fase do dia fora da lista (v2: era FK, agora é CHECK)
 --     → ERROR 3819: Check constraint 'ck_acidente_fase_dia' is violated.
@@ -1431,9 +1415,9 @@ SELECT at2.tracado                                            AS tracado,
  ORDER BY obitos DESC;
 
 -- @Q07 | Ranking das superintendências da PRF
--- Objetivo: carga de trabalho e gravidade por superintendência. Resolve o
--- ARCO: a superintendência vem da UOP, ou da delegacia, ou direto do acidente.
--- Técnicas: CTE, cadeia de LEFT JOIN com COALESCE, GROUP BY, COUNT, SUM.
+-- Objetivo: carga de trabalho e gravidade por superintendência. A
+-- superintendência vem pela hierarquia UOP → delegacia → superintendência.
+-- Técnicas: CTE, cadeia de LEFT JOIN (hierarquia), COALESCE, GROUP BY, COUNT, SUM.
 WITH totais AS (
     SELECT id_acidente, SUM(estado_fisico = 'Óbito') AS mortos
       FROM pessoa GROUP BY id_acidente
@@ -1444,8 +1428,8 @@ SELECT COALESCE(s.sigla, '(sem unidade)')                     AS superintendenci
        ROUND(100 * COALESCE(SUM(t.mortos), 0) / COUNT(*), 2)  AS obitos_por_100_acidentes
   FROM acidente a
   LEFT JOIN uop              u ON u.id = a.id_uop
-  LEFT JOIN delegacia        d ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
-  LEFT JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+  LEFT JOIN delegacia        d ON d.id = u.id_delegacia
+  LEFT JOIN superintendencia s ON s.id = d.id_superintendencia
   LEFT JOIN totais           t ON t.id_acidente = a.id
  WHERE a.data BETWEEN @data_ini AND @data_fim
  GROUP BY superintendencia
@@ -1638,8 +1622,8 @@ SELECT a.id,
   FROM acidente a
  INNER JOIN cidade                 c  ON c.id  = a.id_cidade
   LEFT JOIN uop                    u  ON u.id  = a.id_uop
-  LEFT JOIN delegacia              d  ON d.id  = COALESCE(u.id_delegacia, a.id_delegacia)
-  LEFT JOIN superintendencia       s  ON s.id  = COALESCE(d.id_superintendencia, a.id_superintendencia)
+  LEFT JOIN delegacia              d  ON d.id  = u.id_delegacia
+  LEFT JOIN superintendencia       s  ON s.id  = d.id_superintendencia
  WHERE a.id = @id_acidente;
 
 -- @Q17 | Os 15 municípios com mais acidentes
@@ -1664,15 +1648,15 @@ SELECT c.nome                         AS municipio,
 -- @Q18 | Acidentes atendidos por superintendência de outra UF
 -- Objetivo: evidenciar a regra de negócio "a regional nem sempre é da UF do
 -- acidente" (ex.: entorno do DF em Goiás atendido pela SPRF-DF).
--- Técnicas: cadeia de JOIN com COALESCE (arco), condição sobre texto (RIGHT), GROUP BY, COUNT.
+-- Técnicas: cadeia de INNER JOIN (hierarquia), condição sobre texto (RIGHT), GROUP BY, COUNT.
 SELECT c.uf                    AS uf_do_acidente,
        s.sigla                 AS superintendencia,
        COUNT(*)                AS acidentes
   FROM acidente a
  INNER JOIN cidade           c ON c.id = a.id_cidade
-  LEFT JOIN uop              u ON u.id = a.id_uop
-  LEFT JOIN delegacia        d ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
- INNER JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+ INNER JOIN uop              u ON u.id = a.id_uop
+ INNER JOIN delegacia        d ON d.id = u.id_delegacia
+ INNER JOIN superintendencia s ON s.id = d.id_superintendencia
  WHERE s.sigla LIKE 'SPRF-%'
    AND RIGHT(s.sigla, 2) <> c.uf
  GROUP BY c.uf, s.sigla
@@ -1681,7 +1665,7 @@ SELECT c.uf                    AS uf_do_acidente,
 -- @Q19 | Qualidade do registro: dados não informados por superintendência
 -- Objetivo: onde a PRF mais deixa de registrar o estado físico, o sexo e a
 -- idade das pessoas — o que limita as análises de vítimas daquela região.
--- Técnicas: INNER JOIN, cadeia de LEFT JOIN com COALESCE (arco), GROUP BY,
+-- Técnicas: INNER JOIN, cadeia de LEFT JOIN (hierarquia), GROUP BY,
 -- COUNT, SUM e AVG condicionais (AVG de uma comparação = percentual), filtro temporal.
 SELECT COALESCE(s.sigla, '(sem unidade)')                         AS superintendencia,
        COUNT(*)                                                   AS pessoas,
@@ -1693,8 +1677,8 @@ SELECT COALESCE(s.sigla, '(sem unidade)')                         AS superintend
   FROM pessoa p
  INNER JOIN acidente         a ON a.id = p.id_acidente
   LEFT JOIN uop              u ON u.id = a.id_uop
-  LEFT JOIN delegacia        d ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
-  LEFT JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia)
+  LEFT JOIN delegacia        d ON d.id = u.id_delegacia
+  LEFT JOIN superintendencia s ON s.id = d.id_superintendencia
  WHERE a.data BETWEEN @data_ini AND @data_fim
  GROUP BY superintendencia
  ORDER BY pct_estado_nao_informado DESC;
@@ -1737,34 +1721,19 @@ SELECT a.id,
 --  "remonta" a informação a partir das tabelas normalizadas. Assim o app
 --  enxerga o acidente "completo" (como na planilha) sem que o banco perca a 3FN.
 --
---    vw_acidente_unidade     — resolve o ARCO: UOP/delegacia/superintendência
 --    vw_acidente_totais      — vítimas por acidente, derivadas de estado_fisico
 --    vw_acidente_detalhe     — ficha do acidente (dia da semana calculado,
---                              causas/tipos/traçados com GROUP_CONCAT)
+--                              causa principal, causas secundárias,
+--                              tipos e traçados com GROUP_CONCAT)
 --    vw_pessoa_detalhe       — pessoa + acidente + veículo
 --    vw_classificacao_conferencia — classificação registrada × calculada
 -- =============================================================================
 
 USE usuport;
 
--- -----------------------------------------------------------------------------
--- vw_acidente_unidade: uma linha por acidente com as três siglas da PRF.
--- A delegacia vem da UOP (se houver) ou do próprio acidente; a
--- superintendência vem da delegacia (se houver) ou do próprio acidente.
--- -----------------------------------------------------------------------------
-CREATE OR REPLACE VIEW vw_acidente_unidade AS
-SELECT a.id                           AS id_acidente,
-       u.sigla                        AS uop,
-       d.sigla                        AS delegacia,
-       s.sigla                        AS superintendencia,
-       CASE WHEN a.id_uop IS NOT NULL              THEN 'UOP'
-            WHEN a.id_delegacia IS NOT NULL        THEN 'Delegacia'
-            WHEN a.id_superintendencia IS NOT NULL THEN 'Superintendência'
-            ELSE 'Nenhuma' END        AS nivel_registrado
-  FROM acidente a
-  LEFT JOIN uop              u ON u.id = a.id_uop
-  LEFT JOIN delegacia        d ON d.id = COALESCE(u.id_delegacia, a.id_delegacia)
-  LEFT JOIN superintendencia s ON s.id = COALESCE(d.id_superintendencia, a.id_superintendencia);
+-- A antiga vw_acidente_unidade saiu: a vw_acidente_detalhe já traz UOP,
+-- delegacia e superintendência. O DROP limpa bancos criados antes dessa mudança.
+DROP VIEW IF EXISTS vw_acidente_unidade;
 
 -- -----------------------------------------------------------------------------
 -- vw_acidente_totais: os contadores que a planilha trazia em colunas
@@ -1785,7 +1754,7 @@ SELECT p.id_acidente,
 -- vw_acidente_detalhe: ficha do acidente.
 --  * dia_semana: ELT(DAYOFWEEK(data), ...) devolve o mesmo texto da PRF
 --    ("segunda-feira") e não depende da configuração lc_time_names da sessão.
---  * causas/tipos/traçados: GROUP_CONCAT junta as linhas das tabelas
+--  * causas secundárias/tipos/traçados: GROUP_CONCAT junta as linhas das tabelas
 --    associativas numa célula — o caminho inverso da normalização.
 --  * Subconsultas correlacionadas (e não JOIN + GROUP BY) para que, ao filtrar
 --    por id ou por data, o MySQL calcule só as linhas pedidas.
@@ -1814,9 +1783,11 @@ SELECT a.id,
        (SELECT cz.descricao
           FROM causa_acidente ca JOIN causa cz ON cz.id = ca.id_causa
          WHERE ca.id_acidente = a.id AND ca.principal = TRUE)           AS causa_principal,
-       (SELECT GROUP_CONCAT(cz.descricao ORDER BY ca.principal DESC, cz.descricao SEPARATOR '; ')
+       -- só as secundárias: a principal já está na coluna anterior, então
+       -- nenhuma causa aparece duas vezes. NULL = o acidente só tem a principal.
+       (SELECT GROUP_CONCAT(cz.descricao ORDER BY cz.descricao SEPARATOR '; ')
           FROM causa_acidente ca JOIN causa cz ON cz.id = ca.id_causa
-         WHERE ca.id_acidente = a.id)                                   AS causas,
+         WHERE ca.id_acidente = a.id AND ca.principal = FALSE)          AS causas_secundarias,
        (SELECT GROUP_CONCAT(ta.descricao ORDER BY at1.ordem SEPARATOR ' > ')
           FROM acidente_tipo at1 JOIN tipo_acidente ta ON ta.id = at1.id_tipo
          WHERE at1.id_acidente = a.id)                                  AS tipos,
@@ -1824,16 +1795,21 @@ SELECT a.id,
           FROM acidente_tracado x
          WHERE x.id_acidente = a.id)                                    AS tracados,
        (SELECT COUNT(*) FROM veiculo v WHERE v.id_acidente = a.id)      AS veiculos,
+       -- pessoas = ilesos + feridos + mortos + nao_informado (os 5 estados físicos)
        (SELECT COUNT(*) FROM pessoa  p WHERE p.id_acidente = a.id)      AS pessoas,
+       (SELECT COUNT(*) FROM pessoa  p
+         WHERE p.id_acidente = a.id AND p.estado_fisico = 'Ileso')      AS ilesos,
        (SELECT COUNT(*) FROM pessoa  p
          WHERE p.id_acidente = a.id AND p.estado_fisico IN ('Lesões Leves', 'Lesões Graves')) AS feridos,
        (SELECT COUNT(*) FROM pessoa  p
-         WHERE p.id_acidente = a.id AND p.estado_fisico = 'Óbito')      AS mortos
+         WHERE p.id_acidente = a.id AND p.estado_fisico = 'Óbito')      AS mortos,
+       (SELECT COUNT(*) FROM pessoa  p
+         WHERE p.id_acidente = a.id AND p.estado_fisico = 'Não Informado') AS nao_informado
   FROM acidente a
   JOIN cidade                 c  ON c.id  = a.id_cidade
   LEFT JOIN uop               u  ON u.id  = a.id_uop
-  LEFT JOIN delegacia         d  ON d.id  = COALESCE(u.id_delegacia, a.id_delegacia)
-  LEFT JOIN superintendencia  s  ON s.id  = COALESCE(d.id_superintendencia, a.id_superintendencia);
+  LEFT JOIN delegacia         d  ON d.id  = u.id_delegacia
+  LEFT JOIN superintendencia  s  ON s.id  = d.id_superintendencia;
 
 -- -----------------------------------------------------------------------------
 -- vw_pessoa_detalhe: pessoa com dados do acidente e do veículo ocupado

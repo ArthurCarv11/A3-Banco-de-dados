@@ -12,7 +12,7 @@ Professores: Sergio Spinola e Alexandre Anunciação
 | Alisson Sousa Santos | 12725158318 |
 | Cláudio Roberto Cruz Santiago Santos | 12725151039 |
 
-**Sistema de gestão e análise de sinistros em rodovias federais.** A planilha da PRF de 2024 (603.215 linhas redundantes) vira um banco MySQL 8 normalizado até a 3FN, com **13 tabelas** e **5 views**. O banco roda numa VM do VirtualBox, é inspecionado pelo DBeaver e é manipulado por um app CRUD em Python + Streamlit com SQL puro e parametrizado.
+**Sistema de gestão e análise de sinistros em rodovias federais.** A planilha da PRF de 2024 (603.215 linhas redundantes) vira um banco MySQL 8 normalizado até a 3FN, com **13 tabelas** e **4 views**. O banco roda numa VM do VirtualBox, é inspecionado pelo DBeaver e é manipulado por um app CRUD em Python + Streamlit com SQL puro e parametrizado.
 
 ## O problema
 
@@ -55,7 +55,7 @@ O dicionário de dados completo (campos, tipos, restrições e finalidade de cad
 - **2FN:** a chave da planilha era (acidente, pessoa, veículo, causa, ordem do tipo, traçado), e cada grupo de atributos dependia só de **parte** dela. Daí surgem as tabelas de acidente, pessoa e veículo e as tabelas associativas de causas, tipos e traçados. O acidente do ônibus cai de 1.540 linhas para 74.
 - **3FN:** a cadeia UOP → delegacia → superintendência virou uma hierarquia de tabelas. O dia da semana e os totais de vítimas são derivados e deixaram de ser guardados: são calculados por consulta.
 - **Decisões conscientes:**
-  - o acidente aponta para a unidade da PRF mais específica que se conhece (um "arco" exclusivo);
+  - o acidente guarda só a UOP; a delegacia e a superintendência vêm pela hierarquia (os 112 acidentes sem UOP ficam sem unidade);
   - a pessoa guarda o acidente e o veículo, com uma FK composta que impede divergência;
   - a classificação do acidente é mantida e conferida contra o estado físico das pessoas.
 
@@ -82,7 +82,7 @@ O dicionário de dados completo (campos, tipos, restrições e finalidade de cad
 │   ├── 03_carga.sql             ← INSERT…SELECT da staging para as 13 tabelas + regras de limpeza R0–R12
 │   ├── 04_validacao.sql         ← esperado × obtido (contagens, limpeza, regras de negócio) — 0 divergências
 │   ├── 05_dml_exemplos.sql      ← INSERT fictício completo, UPDATEs, DELETE controlado em transação
-│   ├── 06_dql_consultas.sql     ← 20 consultas gerenciais (JOINs, GROUP BY, COUNT, AVG, filtro temporal)
+│   ├── 06_dql_consultas.sql     ← 23 consultas gerenciais (JOINs, GROUP BY, COUNT, AVG, filtro temporal)
 │   ├── 07_views.sql             ← vw_acidente_detalhe, vw_acidente_totais, vw_pessoa_detalhe…
 │   └── 08_rotinas.sql           ← procedures + triggers de reclassificação (v2) — rodar como root
 ├── app/                         ← aplicação Streamlit (CRUD + painel)
@@ -116,6 +116,7 @@ Resumo da VM (o passo a passo completo está na seção 8 do relatório técnico
    ```sql
    CREATE USER 'usuport_admin'@'%' IDENTIFIED BY '<senha_admin>';
    GRANT ALL PRIVILEGES ON usuport.* TO 'usuport_admin'@'%';
+   GRANT SHOW_ROUTINE ON *.* TO 'usuport_admin'@'%';   -- o DBeaver mostra o código das procedures
    CREATE USER 'usuport_app'@'%' IDENTIFIED BY '<senha_app>';
    GRANT SELECT, INSERT, UPDATE, DELETE, EXECUTE ON usuport.* TO 'usuport_app'@'%';
    ```
@@ -161,4 +162,4 @@ O app abre em `http://localhost:8501`. A barra lateral mostra a versão do MySQL
 | cidade | 1.873 | causa / tipo_acidente / tipo_veiculo (catálogos) | 70 / 17 / 25 |
 | superintendencia / delegacia / uop | 28 / 152 / 394 | condição meteorológica / fase do dia / traçado (CHECK, sem tabela) | 10 / 4 / 12 valores |
 
-A validação tem 59 verificações (contagens, regras de limpeza e regras de negócio) e terminou com **0 divergências**. Tudo foi testado num MySQL 8.0.46 em Docker antes de ir para a VM.
+A validação tem 58 verificações (contagens, regras de limpeza e regras de negócio) e terminou com **0 divergências**. Tudo foi testado num MySQL 8.0.46 em Docker antes de ir para a VM.
